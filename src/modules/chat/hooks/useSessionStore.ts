@@ -238,6 +238,7 @@ function isAssistantTextEchoedInSameTurnOnServer(
   message: NormalizedMessage,
   serverMessages: NormalizedMessage[],
   realtimeMessages: NormalizedMessage[],
+  isEcho: (serverText: string, assistantText: string) => boolean = (serverText, assistantText) => serverText === assistantText,
 ): boolean {
   const assistantText = (message.content || '').trim();
   if (!assistantText) {
@@ -255,7 +256,35 @@ function isAssistantTextEchoedInSameTurnOnServer(
     .some((serverMessage) =>
       serverMessage.kind === 'text'
       && serverMessage.role === 'assistant'
-      && (serverMessage.content || '').trim() === assistantText,
+      && isEcho((serverMessage.content || '').trim(), assistantText),
+    );
+}
+
+/**
+ * A failed turn is reported live and, once the provider has recorded it, by the
+ * transcript as well, under another id. The live row gives way to the stored
+ * one of the same turn; an identical error from an earlier turn does not count.
+ */
+function isErrorEchoedInSameTurnOnServer(
+  message: NormalizedMessage,
+  serverMessages: NormalizedMessage[],
+  realtimeMessages: NormalizedMessage[],
+): boolean {
+  const errorText = (message.content || '').trim();
+  if (!errorText) {
+    return false;
+  }
+
+  const turnOrdinal = getUserTurnOrdinalBefore(message, serverMessages, realtimeMessages);
+  const turnRange = findServerTurnRangeByOrdinal(serverMessages, turnOrdinal);
+  if (!turnRange) {
+    return false;
+  }
+
+  return serverMessages
+    .slice(turnRange.start + 1, turnRange.end)
+    .some((serverMessage) =>
+      serverMessage.kind === 'error' && (serverMessage.content || '').trim() === errorText,
     );
 }
 
@@ -311,6 +340,8 @@ function pruneRealtimeSupersededByServer(
   }
 
   const serverIds = new Set(serverMessages.map((message) => message.id));
+  // Turns are counted in these, without the prompt's own optimistic echo: the
+  // transcript has replaced it by now and it would count as a turn of its own.
   const reconciledRealtimeMessages = removeOptimisticUserEchoes(serverMessages, realtimeMessages);
 
   return reconciledRealtimeMessages.filter((message) => {
@@ -319,14 +350,22 @@ function pruneRealtimeSupersededByServer(
     }
 
     if (message.kind === 'stream_delta' || message.id === `__streaming_${message.sessionId}`) {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
+      // The beginning is enough: a connection lost while the reply was written
+      // leaves only that here. Should the reply still be going on, its next
+      // piece puts the row back.
+      if (isAssistantTextEchoedInSameTurnOnServer(
+        message,
+        serverMessages,
+        reconciledRealtimeMessages,
+        (serverText, streamedText) => serverText.startsWith(streamedText),
+      )) {
         return false;
       }
       return true;
     }
 
     if (message.kind === 'text' && message.role === 'assistant') {
-      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, realtimeMessages)) {
+      if (isAssistantTextEchoedInSameTurnOnServer(message, serverMessages, reconciledRealtimeMessages)) {
         return false;
       }
       return true;
@@ -334,6 +373,10 @@ function pruneRealtimeSupersededByServer(
 
     if (message.kind === 'text' && message.role === 'user') {
       return true;
+    }
+
+    if (message.kind === 'error') {
+      return !isErrorEchoedInSameTurnOnServer(message, serverMessages, reconciledRealtimeMessages);
     }
 
     if (message.kind === 'tool_use' && message.toolId) {
@@ -759,10 +802,13 @@ export function useSessionStore() {
 
   const appendRealtime = useCallback((sessionId: string, msg: NormalizedMessage) => {
     const slot = getSlot(sessionId);
-    const normalizedMessage =
-      msg.sessionId === sessionId
-        ? msg
-        : { ...msg, sessionId };
+    const normalizedMessage: NormalizedMessage = { ...msg, sessionId };
+    if (msg.id.startsWith('local_') && msg.kind === 'text' && msg.role === 'user') {
+      // Only known now: any later read of the saved chat can hold its copy.
+      normalizedMessage.sentAfterSavedPrompt = slot.serverMessages
+        .filter((message) => message.kind === 'text' && message.role === 'user')
+        .pop();
+    }
     let updated = [...slot.realtimeMessages, normalizedMessage];
     if (updated.length > MAX_REALTIME_MESSAGES) {
       updated = updated.slice(-MAX_REALTIME_MESSAGES);
@@ -863,6 +909,19 @@ export function useSessionStore() {
   }, [notify]);
 
   /**
+   * Removes the row a session is streaming into. The finished message that
+   * holds its whole text is appended right after.
+   */
+  const discardStreaming = useCallback((sessionId: string) => {
+    const slot = storeRef.current.get(sessionId);
+    const streamId = `__streaming_${sessionId}`;
+    if (!slot?.realtimeMessages.some((message) => message.id === streamId)) return;
+    slot.realtimeMessages = slot.realtimeMessages.filter((message) => message.id !== streamId);
+    recomputeMergedIfNeeded(slot);
+    notify(sessionId);
+  }, [notify]);
+
+  /**
    * Get merged messages for a session (for rendering).
    */
   const getMessages = useCallback((sessionId: string): NormalizedMessage[] => {
@@ -886,11 +945,12 @@ export function useSessionStore() {
     isStale,
     updateStreaming,
     finalizeStreaming,
+    discardStreaming,
     getMessages,
     getSessionSlot,
   }), [
     fetchFromServer, fetchMore, appendRealtime, truncateAt, refreshLatestFromServer,
-    setActiveSession, isStale, updateStreaming, finalizeStreaming,
+    setActiveSession, isStale, updateStreaming, finalizeStreaming, discardStreaming,
     getMessages, getSessionSlot,
   ]);
 }
