@@ -5,7 +5,7 @@ import type { NavigateFunction } from 'react-router-dom';
 //----------------- LLM PROVIDER MODEL CATALOG ------------
 
 /** Identifies which coding-agent CLI backs a session, project selection or model list. */
-export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode';
+export type LLMProvider = 'claude' | 'cursor' | 'codex' | 'opencode' | 'antigravity';
 
 /** One selectable model in a provider's model menu, including its optional reasoning-effort choices. */
 export type ProviderModelOption = {
@@ -2060,3 +2060,28 @@ type TaskStatus =
 
 /** A TaskMaster task's priority; high, medium and low are the known values and the string fallback tolerates anything else TaskMaster emits. */
 type TaskPriority = 'high' | 'medium' | 'low' | string;
+
+// ---------------------------
+
+//----------------- BROWSER USE ------------
+
+/** The two browser engines: headless Chromium, or a visible browser that a person can take over. */
+export type BrowserUseBackend = 'playwright' | 'co-browse';
+
+/** Browser runtime status from `/api/browser-use/status`, shown by the Browser panel and its settings tab. */
+export type BrowserUseStatus = {
+  enabled: boolean;
+  /** True when the selected engine has everything it needs to start a session. */
+  available: boolean;
+  /** The engine that new sessions use. */
+  backend: BrowserUseBackend;
+  /** Where Take control shows a co-browse session: in a tab, or as a window on the CloudCLI machine. */
+  viewerMode: 'novnc' | 'window';
+  playwrightInstalled: boolean;
+  chromiumInstalled: boolean;
+  coBrowseBrowserInstalled: boolean;
+  noVncInstalled: boolean;
+  installInProgress: boolean;
+  /** English text from the server that names the next setup step. */
+  message: string;
+};
